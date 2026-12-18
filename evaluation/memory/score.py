@@ -31,19 +31,24 @@ def _number(value, upper):
     return type(value) in (int, float) and 0 <= value <= upper
 
 
-def _audit_task(root, seed, task):
+def audit_task(root, seed, task, episodes=EPISODES):
     lane = root / f"seed_{seed}" / task
     result = (
         lane / "eval_result" / "RoboDojo" / task / "PhysBrainVLA" / "arx_x5"
         / f"{seed}_ckpt_name=pb-default,action_type=joint" / f"{root.name}_s{seed}" / "_result.json"
     )
     errors, layouts = [], []
-    report = dict(complete=False, valid=0, expected=EPISODES, errors=errors,
+    report = dict(complete=False, valid=0, expected=episodes, errors=errors,
                   layout_ids=layouts, result_path=str(result.relative_to(root)))
     try:
         with (lane / "sim.log").open(encoding="utf-8", errors="replace") as log:
-            if any("[Eval] unhandled exception" in line for line in log):
-                errors.append("Unhandled simulator exception in sim.log")
+            for line in log:
+                if "[Eval] unhandled exception" in line:
+                    errors.append("Unhandled simulator exception in sim.log")
+                    break
+                if "cudaErrorStreamCaptureUnsupported" in line or "previous error during capture" in line:
+                    errors.append("CUDA graph capture failed in sim.log")
+                    break
     except OSError as exc:
         errors.append(f"Cannot read sim.log ({exc.strerror})")
 
@@ -57,11 +62,11 @@ def _audit_task(root, seed, task):
         return report
 
     details = native["details"]
-    ids = [str(i) for i in range(EPISODES)]
-    if type(native.get("eval_time")) is not int or native["eval_time"] != EPISODES:
-        errors.append(f"Expected eval_time={EPISODES}, got {native.get('eval_time')!r}")
+    ids = [str(i) for i in range(episodes)]
+    if type(native.get("eval_time")) is not int or native["eval_time"] != episodes:
+        errors.append(f"Expected eval_time={episodes}, got {native.get('eval_time')!r}")
     if set(details) != set(ids):
-        errors.append(f"Expected episode IDs 0 through {EPISODES - 1}, found {len(details)} entries")
+        errors.append(f"Expected episode IDs 0 through {episodes - 1}, found {len(details)} entries")
 
     wins = 0
     scores = []
@@ -84,12 +89,12 @@ def _audit_task(root, seed, task):
             wins += int(success)
 
     report["valid"] = len(scores)
-    if len(scores) != EPISODES:
+    if len(scores) != episodes:
         return report
     # Per-episode scores and native success rates are fractions. The native
     # aggregate score is already on a 0 to 100 scale.
-    rate = wins / EPISODES
-    points = 100 * math.fsum(scores) / EPISODES
+    rate = wins / episodes
+    points = 100 * math.fsum(scores) / episodes
     for key, expected, upper in (("success_rate", rate, 1), ("score", points, 100)):
         value = native.get(key)
         if not _number(value, upper) or not math.isclose(value, expected, abs_tol=1e-8):
@@ -104,6 +109,8 @@ def _combine(groups):
     report = {
         "complete": all(item["complete"] for item in groups),
         "valid": sum(item["valid"] for item in groups),
+        "accepted": sum(item["accepted"] if "accepted" in item else
+                        (item["valid"] if item["complete"] else 0) for item in groups),
         "expected": sum(item["expected"] for item in groups),
     }
     if report["complete"]:
@@ -120,7 +127,7 @@ def summarize(root: Path, seeds: list[int]) -> dict:
     root = Path(root).resolve()
     by_seed = {}
     for seed in seeds:
-        tasks = {task: _audit_task(root, seed, task) for task in LAYOUTS}
+        tasks = {task: audit_task(root, seed, task) for task in LAYOUTS}
         by_seed[str(seed)] = dict(_combine(tasks.values()), tasks=tasks)
     by_task = {
         task: _combine([entry["tasks"][task] for entry in by_seed.values()])

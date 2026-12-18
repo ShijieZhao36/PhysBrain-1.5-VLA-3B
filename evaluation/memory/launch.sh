@@ -25,7 +25,7 @@ python="$PB_ROOT/policy_env/venv/bin/python"
 if [[ ${1:-} = --help ]]; then exec "$python" -Bu "$here/run.py" --help; fi
 group=runs
 for arg in "$@"; do
-    if [[ $arg = --check ]]; then group=checks; fi
+    if [[ $arg = --check || $arg = --regression || $arg = --regression=* ]]; then group=checks; fi
 done
 mkdir -p "$PB_ROOT/$group"
 export PB_OUT

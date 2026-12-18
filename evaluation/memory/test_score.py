@@ -127,6 +127,9 @@ class TestMemoryScores(unittest.TestCase):
         log = self.root / "seed_1" / "cover_blocks" / "sim.log"
         log.write_text("[Eval] unhandled exception during evaluation\n")
         self.assert_incomplete(900)
+        log.write_text("CUDA error 900: cudaErrorStreamCaptureUnsupported")
+        self.assert_incomplete(900)
+        self.assertEqual(summarize(self.root, [0,1,2])["accepted"], 850)
         log.unlink()
         self.assert_incomplete(900)
 

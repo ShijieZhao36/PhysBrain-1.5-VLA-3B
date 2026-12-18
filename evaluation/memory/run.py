@@ -16,7 +16,8 @@ import threading
 import time
 import traceback
 
-from score import SEEDS, summarize
+from score import SEEDS, audit_task, summarize
+from stage_memory import probe_client, stage
 
 HERE = Path(__file__).resolve().parent
 CODE = HERE.parents[1]
@@ -94,6 +95,7 @@ def prepare(root, cache, out, reuse):
     require((root / "sim/layouts.json").read_bytes() == (cache / "layouts.json").read_bytes(),
             "Layout fingerprints differ from the reference")
     shutil.copyfile(cache / "layouts.json", out / "layouts.json")
+    write_json(out / "object-audit.json", stage(root, cache))
     sys.path.insert(0, str(CODE))
     from inference import install_adapter
     install_adapter(cache / "dojo")
@@ -172,12 +174,13 @@ def probe_kit(root, cache, out, run):
         return
 
 
-def pair(root, cache, out, lane, seed, test=False):
+def pair(root, cache, out, lane, seed, test=False, regression=False):
     task, slot = lane["task"], lane["slot"]
     work = out / f"seed_{seed}" / task
     work.mkdir(parents=True, exist_ok=False)
     server = client = None
-    record = dict(**lane, seed=seed, started=now(), ok=False, commands={})
+    record = dict(**lane, seed=seed, started=now(), ok=False, process_ok=False,
+                  result_ok=False, regression=regression, commands={})
 
     def spawn(kind, device, port=0):
         cmd = ["bash", str(HERE / "worker.sh"), kind, str(root), str(cache),
@@ -190,6 +193,8 @@ def pair(root, cache, out, lane, seed, test=False):
 
     try:
         require(not STOP.is_set(), "Interrupted")
+        if regression:
+            probe_client(cache, work / "probe_client.py")
         if test:
             client = spawn("help", "", 19740)
             require(client.wait(timeout=180) == 0, "Native CLI --help failed")
@@ -221,9 +226,18 @@ def pair(root, cache, out, lane, seed, test=False):
             if time.monotonic() - last >= 300:
                 print(now(), seed, task, "running", flush=True)
                 last = time.monotonic()
+        record["returncode"] = client.returncode
         require(client.returncode == 0, f"Client exited with status {client.returncode}")
         if not test:
             require(check_renderer(work / "sim.log", lane["sim"]), "Missing Kit renderer identity")
+        record["process_ok"] = True
+        if not test:
+            result = audit_task(out, seed, task, 5 if regression else 50)
+            if regression and task == "match_and_pick_from_conveyor":
+                require(result["layout_ids"] == list(range(45, 50)), "Probe missed original layouts")
+            write_json(work / "audit.json", result)
+            require(result["complete"], f"Native result failed: {result['errors']}")
+        record["result_ok"] = True
         record["ok"] = True
     except Exception:
         record["error"] = traceback.format_exc()
@@ -237,7 +251,7 @@ def pair(root, cache, out, lane, seed, test=False):
 
 
 def execute(args, root, cache, out, run):
-    prepare(root, cache, out, args.check_cache is not None)
+    prepare(root, cache, out, bool(args.check_cache or args.probe_cache))
     if args.check:
         lane = dict(task="cover_blocks", slot=0, sim="", policy="")
         require(pair(root, cache, out, lane, 1, test=True), "CPU probe failed")
@@ -246,6 +260,11 @@ def execute(args, root, cache, out, run):
     probe_kit(root, cache, out, run)
     run["started"] = now()
     write_json(out / "started.json", run)
+    if args.regression:
+        lane, = run["lanes"]
+        require(pair(root, cache, out, lane, 0, regression=True), "Regression failed")
+        print(now(), "PASS: five-episode regression only", flush=True)
+        return
     with ThreadPoolExecutor(max_workers=6) as pool:
         for seed in args.seeds:
             results = [pool.submit(pair, root, cache, out, lane, seed) for lane in run["lanes"]]
@@ -267,7 +286,14 @@ def main():
     parser.add_argument("--seeds", type=int, choices=SEEDS, nargs="+", default=list(SEEDS))
     parser.add_argument("--check", action="store_true", help="CPU-only synthetic transport check")
     parser.add_argument("--check-cache", type=Path, help="Already staged scratch for CPU checks only")
+    parser.add_argument("--regression", choices=["imitate_sorting_sequence", "match_and_pick_from_conveyor"],
+                        help="Run a separate five-episode seed 0 diagnostic on GPUs 0 and 6")
+    parser.add_argument("--probe-cache", type=Path, help="Private diagnostic cache from sim/prepare.sh")
     args = parser.parse_args()
+    if args.regression and args.check or args.probe_cache and not args.regression:
+        parser.error("Probe cache requires a standalone GPU regression")
+    if args.regression:
+        args.seeds = [0]
     if len(set(args.seeds)) != len(args.seeds) or (args.check_cache and not args.check):
         parser.error("Seeds must be unique. Only --check may reuse a check cache.")
     root = Path(os.environ["PB_ROOT"]).resolve()
@@ -279,6 +305,8 @@ def main():
                model_revision="057017ccd0dcec438440ea9a2bf012511e9254a5",
                simulator="09bd5f5e762b949f5858ece31347ce62057b3a5e",
                xpolicylab="53c5da5a01bc720d1cf0e6ab6ed212e8cef0eda2")
+    if args.regression:
+        run.update(regression=args.regression, episodes=5)
     ok = False
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: STOP.set())
@@ -286,9 +314,11 @@ def main():
         if not args.check:
             run["gpus"] = inventory()
             run["lanes"] = plan(run["gpus"])
+            if args.regression:
+                run["lanes"] = [dict(run["lanes"][0], task=args.regression)]
         write_json(out / "plan.json", run)
-        if args.check_cache:
-            execute(args, root, args.check_cache.resolve(), out, run)
+        if args.check_cache or args.probe_cache:
+            execute(args, root, (args.check_cache or args.probe_cache).resolve(), out, run)
         else:
             with tempfile.TemporaryDirectory(dir=scratch_parent(), prefix="pb-") as tmp:
                 print("Task-local cache:", tmp, flush=True)

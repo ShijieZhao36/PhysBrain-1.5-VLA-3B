@@ -29,7 +29,12 @@ if [[ $kind = kit ]]; then
     exec "$SIMENV/bin/python" -B -u "$here/kit_probe.py" --device_id "$slot" \
         --headless --enable_cameras --kit_args "$kit"
 fi
-args=("$SIMENV/bin/python" -B -u "$DOJO/src/eval_client/main.py"
+client="$DOJO/src/eval_client/main.py"
+if [[ -f "$out/probe_client.py" ]]; then
+    export EVAL_NUM=5
+    client="$out/probe_client.py"
+fi
+args=("$SIMENV/bin/python" -B -u "$client"
     --task_name "$task" --env_cfg_type arx_x5 --num_envs 5 --headless --enable_cameras
     --device_id "$slot" --kit_args "$kit" --policy_name PhysBrainVLA
     --host 127.0.0.1 --port "$port" --protocol ws --policy_server_url "ws://127.0.0.1:$port"

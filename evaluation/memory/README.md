@@ -27,3 +27,26 @@ A run uses a fresh directory under `$PB_ROOT/runs` and keeps its logs, per-task 
 python evaluation/memory/score.py "$RUN_DIRECTORY" --seeds 1 0 2
 python -m unittest discover -s evaluation/memory
 ```
+
+## Simulation preflight and failure recovery
+
+For the pinned simulator, stage the original Rigid/bag/00000 directory as
+`$PB_ROOT/sim/bag` (metadata.json, description.json and object.usdz). The launcher
+checks the three hashes, installs missing files in the private scratch tree and
+audits object dependencies for all 1,050 candidate layouts. It also verifies the
+original planner hash and disables CUDA graph capture in that copy of cuRobo
+to avoid collisions with OptiX during warmup. The native scoring client,
+camera configuration, policy and source archives stay unchanged. See
+`object-audit.json` for the before and after hashes.
+
+Use `--regression match_and_pick_from_conveyor` for a five-episode diagnostic
+on seed 0 layouts 45–49, or `--regression imitate_sorting_sequence` for the
+first five valid seed 0 episodes. Each uses devices 0 and 6 of an eight-GPU
+host. A private tree already unpacked with sim/prepare.sh can be supplied
+using `--probe-cache /absolute/path`. Never share a writable cache between jobs.
+Diagnostics live under checks/ and never contribute to benchmark scores.
+
+Each task writes its own audit.json. The exit receipt distinguishes process_ok
+from result_ok. A zero exit without valid native results fails immediately.
+In summaries, valid counts structurally valid rows, while accepted only counts
+rows from fully verified tasks.

@@ -66,9 +66,12 @@ case $1 in
 esac
 """)
             lane = dict(task="cover_blocks", slot=1, sim="GPU-12345678", policy="GPU-7")
-            self.assertTrue(run.pair(here, here, here, lane, 1))
+            self.assertFalse(run.pair(here, here, here, lane, 1))
             receipt = json.loads((here / "seed_1/cover_blocks/exit.json").read_text())
-            self.assertTrue(receipt["ok"])
+            self.assertFalse(receipt["ok"])
+            self.assertTrue(receipt["process_ok"])
+            self.assertFalse(receipt["result_ok"])
+            self.assertIn("Cannot read _result.json", receipt["error"])
             self.assertEqual(receipt["port"], 15000)
             with self.assertRaises(FileExistsError):
                 run.pair(here, here, here, lane, 1)
