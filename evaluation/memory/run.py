@@ -65,9 +65,14 @@ def inventory():
     return cards
 
 
-def plan(cards):
-    return [dict(task=task, slot=i, sim=cards[i]["uuid"], policy=cards[6 + i % 2]["uuid"])
-            for i, task in enumerate(TASKS)]
+def plan(cards, slots=tuple(range(6))):
+    require(slots and len(set(slots)) == len(slots) and set(slots) <= set(range(6)),
+            "Provide unique simulator slots 0 through 5. Slots 6 and 7 host policies.")
+    lanes = []
+    for i, task in enumerate(TASKS):
+        slot = slots[i % len(slots)]
+        lanes.append(dict(task=task, slot=slot, sim=cards[slot]["uuid"], policy=cards[6 + i % 2]["uuid"]))
+    return lanes
 
 
 def scratch_parent():
@@ -119,6 +124,16 @@ def terminate(child):
             return
 
 
+def check_gpu_failure(log):
+    # A crashed Kit client can hang in the native crash reporter.
+    with log.open("rb") as stream:
+        stream.seek(max(0, log.stat().st_size - 262144))
+        tail = stream.read()
+    for marker in (b"VkResult: ERROR_DEVICE_LOST", b"A GPU crash occurred.",
+                   b"cudaErrorStreamCaptureUnsupported", b"previous error during capture"):
+        require(marker not in tail, f"{marker.decode()} in {log}")
+
+
 def check_renderer(log, uuid):
     with log.open("rb") as file:
         lines = file.read(2**21).decode(errors="replace").splitlines()
@@ -147,20 +162,22 @@ def kit_slots(log, cards):
 
 def probe_kit(root, cache, out, run):
     print(now(), "Checking Isaac Sim and renderer UUIDs", flush=True)
-    first = run["gpus"][0]["uuid"]
-    renderer = 0
+    slot = run["lanes"][0]["slot"]
+    first = run["gpus"][slot]["uuid"]
+    renderer = slot
     for attempt in range(2):
         work = out / f"kit_{attempt}"
         work.mkdir()
         log = work / "kit.log"
         with log.open("xb") as stream:
             child = sp.Popen(["bash", HERE / "worker.sh", "kit", root, cache, work,
-                              "cover_blocks", "1", "0", first, "0", str(renderer)],
+                              "cover_blocks", "1", str(slot), first, "0", str(renderer)],
                              start_new_session=True, stdout=stream, stderr=sp.STDOUT)
         try:
             deadline = time.monotonic() + 600
             while child.poll() is None:
                 require(not STOP.wait(1) and time.monotonic() < deadline, f"Kit interrupted: {log}")
+                check_gpu_failure(log)
         finally:
             terminate(child)
         mapping = kit_slots(log, run["gpus"])
@@ -219,6 +236,8 @@ def pair(root, cache, out, lane, seed, test=False, regression=False):
             require(time.monotonic() < deadline, "Client exceeded time limit")
             require(server.poll() is None, "Policy stopped")
             require(not STOP.wait(3), "Interrupted")
+            if not test:
+                check_gpu_failure(work / "sim.log")
             if not test and not record.get("renderer_verified"):
                 if check_renderer(work / "sim.log", lane["sim"]):
                     record["renderer_verified"] = now()
@@ -265,10 +284,17 @@ def execute(args, root, cache, out, run):
         require(pair(root, cache, out, lane, 0, regression=True), "Regression failed")
         print(now(), "PASS: five-episode regression only", flush=True)
         return
-    with ThreadPoolExecutor(max_workers=6) as pool:
+
+    def run_slot(lanes, seed):
+        return [pair(root, cache, out, lane, seed) for lane in lanes]
+
+    slots = {}
+    for lane in run["lanes"]:
+        slots.setdefault(lane["slot"], []).append(lane)
+    with ThreadPoolExecutor(max_workers=len(slots)) as pool:
         for seed in args.seeds:
-            results = [pool.submit(pair, root, cache, out, lane, seed) for lane in run["lanes"]]
-            statuses = [job.result() for job in results]
+            results = [pool.submit(run_slot, lanes, seed) for lanes in slots.values()]
+            statuses = [status for job in results for status in job.result()]
             report = summarize(out, [seed])
             write_json(out / f"seed_{seed}/summary.json", report)
             require(all(statuses) and report["complete"], f"Incomplete seed {seed}, see logs and summary")
@@ -287,11 +313,16 @@ def main():
     parser.add_argument("--check", action="store_true", help="CPU-only synthetic transport check")
     parser.add_argument("--check-cache", type=Path, help="Already staged scratch for CPU checks only")
     parser.add_argument("--regression", choices=["imitate_sorting_sequence", "match_and_pick_from_conveyor"],
-                        help="Run a separate five-episode seed 0 diagnostic on GPUs 0 and 6")
+                        help="Run a separate five-episode seed 0 diagnostic (default GPUs 0 and 6)")
+    parser.add_argument("--sim-gpus", type=int, choices=range(6), nargs="+",
+                        help="Ordered simulator slots. Tasks on each slot run sequentially.")
     parser.add_argument("--probe-cache", type=Path, help="Private diagnostic cache from sim/prepare.sh")
     args = parser.parse_args()
     if args.regression and args.check or args.probe_cache and not args.regression:
         parser.error("Probe cache requires a standalone GPU regression")
+    if args.sim_gpus and (args.check or len(set(args.sim_gpus)) != len(args.sim_gpus)
+                          or (args.regression and len(args.sim_gpus) != 1)):
+        parser.error("Specify distinct GPU slots for evaluation or one slot for regression")
     if args.regression:
         args.seeds = [0]
     if len(set(args.seeds)) != len(args.seeds) or (args.check_cache and not args.check):
@@ -313,7 +344,7 @@ def main():
     try:
         if not args.check:
             run["gpus"] = inventory()
-            run["lanes"] = plan(run["gpus"])
+            run["lanes"] = plan(run["gpus"], args.sim_gpus or list(range(6)))
             if args.regression:
                 run["lanes"] = [dict(run["lanes"][0], task=args.regression)]
         write_json(out / "plan.json", run)

@@ -20,10 +20,29 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 run.inventory()
 
+    def test_exclude_renderer(self):
+        cards = [{"uuid": str(i)} for i in range(8)]
+        lanes = run.plan(cards, [1, 2, 3, 4, 5])
+        self.assertEqual([lane["slot"] for lane in lanes], [1, 2, 3, 4, 5, 1])
+        self.assertEqual([lane["sim"] for lane in lanes], list("123451"))
+        self.assertEqual({lane["task"] for lane in lanes}, set(run.TASKS))
+        for slots in [[], [1, 1], [6], [-1]]:
+            with self.assertRaises(RuntimeError):
+                run.plan(cards, slots)
+
     def test_duplicate_gpu(self):
         with patch.object(run, "output", return_value="0, GPU-0, GPU, 0, 570, 81920\n"*8):
             with self.assertRaises(RuntimeError):
                 run.inventory()
+
+    def test_renderer_crash(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "sim.log"
+            log.write_text("Skipping NVIDIA GPU due CUDA being in bad state")
+            run.check_gpu_failure(log)
+            log.write_text("x"*300000 + "VkResult: ERROR_DEVICE_LOST")
+            with self.assertRaisesRegex(RuntimeError, "ERROR_DEVICE_LOST"):
+                run.check_gpu_failure(log)
 
     def test_renderer(self):
         with tempfile.TemporaryDirectory() as temp:

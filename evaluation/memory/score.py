@@ -46,6 +46,9 @@ def audit_task(root, seed, task, episodes=EPISODES):
                 if "[Eval] unhandled exception" in line:
                     errors.append("Unhandled simulator exception in sim.log")
                     break
+                if "VkResult: ERROR_DEVICE_LOST" in line or "A GPU crash occurred." in line:
+                    errors.append("Renderer crashed in sim.log")
+                    break
                 if "cudaErrorStreamCaptureUnsupported" in line or "previous error during capture" in line:
                     errors.append("CUDA graph capture failed in sim.log")
                     break

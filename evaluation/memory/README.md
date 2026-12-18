@@ -50,3 +50,8 @@ Each task writes its own audit.json. The exit receipt distinguishes process_ok
 from result_ok. A zero exit without valid native results fails immediately.
 In summaries, valid counts structurally valid rows, while accepted only counts
 rows from fully verified tasks.
+
+To bypass a problematic Vulkan device, use e.g. `--sim-gpus 1 2 3 4 5`.
+Kit probes the first selected device and checks GPU UUIDs. Each simulator
+slot handles its tasks sequentially. Policy slots remain 6 and 7. For a
+regression, `--sim-gpus 1` uses only simulator 1 and policy 6.
