@@ -55,3 +55,29 @@ To bypass a problematic Vulkan device, use e.g. `--sim-gpus 1 2 3 4 5`.
 Kit probes the first selected device and checks GPU UUIDs. Each simulator
 slot handles its tasks sequentially. Policy slots remain 6 and 7. For a
 regression, `--sim-gpus 1` uses only simulator 1 and policy 6.
+
+## Gated two-host evaluation
+
+Run the two seed-zero regressions first. With a shared setup root, create
+a new output directory directly inside it. Its config.json has run_id (the
+directory basename), code (the full clean checkout SHA), and probes.a and
+probes.b, each with id, code, model_revision, host and pid of the corresponding
+regression. Worker a checks sorting and worker b checks the conveyor. Both
+check the same two probe results before starting. Use matching clean code
+on both hosts. From the root, run the following with NODE set to a or b and
+OUT set to the shared output directory.
+
+```bash
+TZ=Asia/Shanghai PB_SCRATCH=/dev/shm policy_env/venv/bin/python -Bu \
+    code/evaluation/memory/dual.py "$OUT" "$NODE"
+```
+
+Worker a reserves five simulators and three policy GPUs to keep Vulkan off
+GPU 0. Worker b uses six simulators and two policy GPUs. Each runs nine
+distinct task/seed pairs. Successful tasks remain in their native directory.
+Infrastructure or validation failures get up to two fresh attempts, with
+the original evidence preserved in nodes/<node>/failed/. A low score never
+triggers a retry. The coordinating worker a checks all 18 receipts and
+recomputes each native result before writing the three seed summaries,
+the joint summary and exit.json. Failed gate checks leave the formal run
+unstarted. To avoid mixing output, use a new directory for a new run.
